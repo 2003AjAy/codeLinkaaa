@@ -1,0 +1,111 @@
+.start-session-container {
+  max-width: 520px;
+}
+
+.start-session-mode {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+  color: #63b3ed;
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+}
+
+.start-session-mode.teaching {
+  color: #22d3ee;
+}
+
+.my-rooms {
+  margin-top: 32px;
+  padding-top: 24px;
+  border-top: 1px solid #3c3c3c;
+}
+
+.my-rooms-title {
+  margin: 0 0 12px;
+  color: #cccccc;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.my-rooms-empty {
+  margin: 0;
+  color: #858585;
+  font-size: 0.875rem;
+}
+
+.my-rooms-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.my-room {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  background: #1e1e1e;
+  border: 1px solid #3c3c3c;
+  border-radius: 8px;
+}
+
+.my-room-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.my-room-title {
+  overflow: hidden;
+  color: #ffffff;
+  font-size: 0.95rem;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.my-room-meta {
+  color: #858585;
+  font-size: 0.8rem;
+}
+
+.my-room-meta code {
+  color: #9cdcfe;
+  letter-spacing: 0.08em;
+}
+
+.my-room-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 6px;
+}
+
+.my-room-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  background: #2d2d2d;
+  border: 1px solid #3c3c3c;
+  border-radius: 6px;
+  color: #cccccc;
+  cursor: pointer;
+  transition: background-color 0.2s, color 0.2s;
+}
+
+.my-room-btn:hover {
+  background: #007acc;
+  color: #ffffff;
+}
+
+.my-room-btn.danger:hover {
+  background: #c53030;
+}

@@ -122,3 +122,18 @@
 .logout-link:hover {
   color: #cccccc;
 }
+
+.room-message-btn {
+  width: 100%;
+}
+
+.room-code-inline {
+  color: #9cdcfe;
+  letter-spacing: 0.08em;
+}
+
+.join-room-hint {
+  margin: 0;
+  color: #858585;
+  font-size: 0.8rem;
+}
