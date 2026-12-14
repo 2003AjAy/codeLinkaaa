@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { X, ArrowLeft, BookOpen, Briefcase, Users, UserPlus, ChevronRight } from 'lucide-react';
+import { isValidRoomCode, normalizeRoomCode } from '../../services/rooms';
 import './Modals.css';
 
 type AuthMode = 'teaching' | 'interview';
@@ -41,12 +42,17 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   };
 
   const handleJoinRoom = () => {
-    if (!roomId.trim()) {
-      setError('Please enter a room ID');
+    const code = normalizeRoomCode(roomId);
+    if (!code) {
+      setError('Please enter a room code');
       return;
     }
-    // Join as user with room ID
-    onLogin('user', roomId.trim());
+    if (!isValidRoomCode(code)) {
+      setError('Room codes are 6 letters and numbers, like K7P2QX.');
+      return;
+    }
+    // Log in as a participant; the code is kept and joined right after login
+    onLogin('user', code);
   };
 
   const handleBack = () => {
@@ -205,10 +211,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   className="join-room-input"
                   value={roomId}
                   onChange={(e) => {
-                    setRoomId(e.target.value);
+                    setRoomId(e.target.value.toUpperCase());
                     setError('');
                   }}
-                  placeholder="Enter room code (e.g., ABC123)"
+                  onKeyDown={(e) => e.key === 'Enter' && handleJoinRoom()}
+                  maxLength={12}
+                  autoComplete="off"
+                  placeholder="Enter room code (e.g., K7P2QX)"
                   autoFocus
                 />
               </div>

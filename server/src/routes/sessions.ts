@@ -1,269 +1,296 @@
-import { Router } from 'express';
-import { db, sessions, sessionParticipants, users } from '../db';
-import { eq, and } from 'drizzle-orm';
+import { Router, Request, Response } from 'express';
+import { and, desc, eq, isNull } from 'drizzle-orm';
+import {
+  db,
+  sessions,
+  sessionParticipants,
+  users,
+  questions,
+  sessionNotes,
+  codeExecutions,
+} from '../db';
+import { authenticateToken, requireRole, AuthRequest } from '../middleware/auth';
+import { generateRoomCode, isValidRoomCode, normalizeRoomCode } from '../utils/roomCode';
 
 const router = Router();
 
-// Get all sessions
-router.get('/', async (_req, res) => {
-  try {
-    const allSessions = await db.select().from(sessions);
-    res.json({ success: true, data: allSessions });
-  } catch (error) {
-    console.error('Error fetching sessions:', error);
-    res.status(500).json({ success: false, error: 'Failed to fetch sessions' });
+// Every session route needs a logged-in user. Who the user is always comes
+// from the JWT, never from the request body.
+router.use(authenticateToken);
+
+type Session = typeof sessions.$inferSelect;
+
+const currentUser = (req: Request) => (req as AuthRequest).user!;
+
+/** Reads :roomCode, normalizes it, and loads the session. Sends 400/404 itself when it can't. */
+async function loadSession(req: Request, res: Response): Promise<Session | null> {
+  const roomCode = normalizeRoomCode(String(req.params.roomCode || ''));
+  if (!isValidRoomCode(roomCode)) {
+    res.status(400).json({ success: false, error: 'That room code is not valid' });
+    return null;
   }
-});
-
-// Get active sessions
-router.get('/active', async (_req, res) => {
-  try {
-    const activeSessions = await db.select()
-      .from(sessions)
-      .where(eq(sessions.isActive, true));
-    res.json({ success: true, data: activeSessions });
-  } catch (error) {
-    console.error('Error fetching active sessions:', error);
-    res.status(500).json({ success: false, error: 'Failed to fetch active sessions' });
+  const found = await db.select().from(sessions).where(eq(sessions.roomCode, roomCode)).limit(1);
+  if (found.length === 0) {
+    res.status(404).json({ success: false, error: 'Room not found' });
+    return null;
   }
-});
+  return found[0];
+}
 
-// Get session by ID with participants
-router.get('/:id', async (req, res) => {
-  try {
-    const { id } = req.params;
+/** The room as the client sees it: session fields, host, participants and the caller's place in it. */
+async function roomView(session: Session, userId: string) {
+  const [host] = await db
+    .select({ id: users.id, name: users.name, avatarUrl: users.avatarUrl })
+    .from(users)
+    .where(eq(users.id, session.hostId))
+    .limit(1);
 
-    const session = await db.select().from(sessions).where(eq(sessions.id, id));
-
-    if (session.length === 0) {
-      return res.status(404).json({ success: false, error: 'Session not found' });
-    }
-
-    const participants = await db.select({
+  const participants = await db
+    .select({
       id: sessionParticipants.id,
       role: sessionParticipants.role,
       joinedAt: sessionParticipants.joinedAt,
       leftAt: sessionParticipants.leftAt,
-      user: {
-        id: users.id,
-        name: users.name,
-        email: users.email,
-        avatarUrl: users.avatarUrl,
-      },
+      user: { id: users.id, name: users.name, avatarUrl: users.avatarUrl },
     })
-      .from(sessionParticipants)
-      .leftJoin(users, eq(sessionParticipants.userId, users.id))
-      .where(eq(sessionParticipants.sessionId, id));
+    .from(sessionParticipants)
+    .leftJoin(users, eq(sessionParticipants.userId, users.id))
+    .where(eq(sessionParticipants.sessionId, session.id));
 
-    res.json({
-      success: true,
-      data: {
-        ...session[0],
-        participants,
-      },
-    });
+  const isHost = session.hostId === userId;
+  const isParticipant = participants.some(
+    (p) => p.user?.id === userId && p.role === 'participant' && !p.leftAt
+  );
+
+  return {
+    id: session.id,
+    roomCode: session.roomCode,
+    title: session.title,
+    mode: session.mode,
+    language: session.language,
+    isActive: session.isActive,
+    startedAt: session.startedAt,
+    endedAt: session.endedAt,
+    host,
+    participants: participants.filter((p) => p.role === 'participant' && !p.leftAt),
+    isHost,
+    isParticipant,
+  };
+}
+
+const fail = (res: Response, error: unknown, message: string) => {
+  console.error(`${message}:`, error);
+  res.status(500).json({ success: false, error: message });
+};
+
+// GET /api/sessions/mine - active rooms the current user hosts
+router.get('/mine', async (req, res) => {
+  try {
+    const mine = await db
+      .select({
+        id: sessions.id,
+        roomCode: sessions.roomCode,
+        title: sessions.title,
+        mode: sessions.mode,
+        startedAt: sessions.startedAt,
+      })
+      .from(sessions)
+      .where(and(eq(sessions.hostId, currentUser(req).userId), eq(sessions.isActive, true)))
+      .orderBy(desc(sessions.startedAt));
+    res.json({ success: true, data: mine });
   } catch (error) {
-    console.error('Error fetching session:', error);
-    res.status(500).json({ success: false, error: 'Failed to fetch session' });
+    fail(res, error, 'Failed to load your rooms');
   }
 });
 
-// Create session
-router.post('/', async (req, res) => {
+// POST /api/sessions - create a room. Teachers get teaching rooms, interviewers get interview rooms.
+router.post('/', requireRole('teacher', 'interviewer'), async (req, res) => {
   try {
-    const { title, mode, hostId, code, language } = req.body;
+    const user = currentUser(req);
+    const title = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
+    if (!title) {
+      return res.status(400).json({ success: false, error: 'Give the room a title' });
+    }
+    if (title.length > 100) {
+      return res.status(400).json({ success: false, error: 'Title must be 100 characters or fewer' });
+    }
+    const mode = user.role === 'teacher' ? 'teaching' : 'interview';
+    const language = typeof req.body?.language === 'string' ? req.body.language : 'javascript';
 
-    if (!title || !mode || !hostId) {
-      return res.status(400).json({
-        success: false,
-        error: 'Title, mode, and hostId are required',
-      });
+    // Codes are random, so a clash is very unlikely; retry a few times if one happens.
+    let created: Session | undefined;
+    for (let attempt = 0; attempt < 5 && !created; attempt++) {
+      const roomCode = generateRoomCode();
+      const rows = await db
+        .insert(sessions)
+        .values({ roomCode, title, mode, hostId: user.userId, language })
+        .onConflictDoNothing({ target: sessions.roomCode })
+        .returning();
+      created = rows[0];
+    }
+    if (!created) {
+      return fail(res, 'room code collisions', 'Could not create a room, please try again');
     }
 
-    if (!['interview', 'teaching'].includes(mode)) {
-      return res.status(400).json({
-        success: false,
-        error: 'Mode must be either "interview" or "teaching"',
-      });
-    }
-
-    const newSession = await db.insert(sessions).values({
-      title,
-      mode,
-      hostId,
-      code: code || '',
-      language: language || 'javascript',
-    }).returning();
-
-    // Add host as participant
     await db.insert(sessionParticipants).values({
-      sessionId: newSession[0].id,
-      userId: hostId,
+      sessionId: created.id,
+      userId: user.userId,
       role: 'host',
     });
 
-    res.status(201).json({ success: true, data: newSession[0] });
+    res.status(201).json({ success: true, data: await roomView(created, user.userId) });
   } catch (error) {
-    console.error('Error creating session:', error);
-    res.status(500).json({ success: false, error: 'Failed to create session' });
+    fail(res, error, 'Failed to create room');
   }
 });
 
-// Update session (code, language, etc.)
-router.put('/:id', async (req, res) => {
+// GET /api/sessions/:roomCode - room details for anyone logged in who has the code
+router.get('/:roomCode', async (req, res) => {
   try {
-    const { id } = req.params;
-    const { title, code, language, isActive } = req.body;
-
-    const updateData: any = { updatedAt: new Date() };
-    if (title !== undefined) updateData.title = title;
-    if (code !== undefined) updateData.code = code;
-    if (language !== undefined) updateData.language = language;
-    if (isActive !== undefined) {
-      updateData.isActive = isActive;
-      if (!isActive) updateData.endedAt = new Date();
-    }
-
-    const updatedSession = await db.update(sessions)
-      .set(updateData)
-      .where(eq(sessions.id, id))
-      .returning();
-
-    if (updatedSession.length === 0) {
-      return res.status(404).json({ success: false, error: 'Session not found' });
-    }
-
-    res.json({ success: true, data: updatedSession[0] });
+    const session = await loadSession(req, res);
+    if (!session) return;
+    res.json({ success: true, data: await roomView(session, currentUser(req).userId) });
   } catch (error) {
-    console.error('Error updating session:', error);
-    res.status(500).json({ success: false, error: 'Failed to update session' });
+    fail(res, error, 'Failed to load room');
   }
 });
 
-// Join session
-router.post('/:id/join', async (req, res) => {
+// POST /api/sessions/:roomCode/join - safe to call again; rejoining just works
+router.post('/:roomCode/join', async (req, res) => {
   try {
-    const { id } = req.params;
-    const { userId } = req.body;
+    const session = await loadSession(req, res);
+    if (!session) return;
+    const { userId } = currentUser(req);
 
-    if (!userId) {
-      return res.status(400).json({
-        success: false,
-        error: 'userId is required',
-      });
+    if (!session.isActive) {
+      return res.status(410).json({ success: false, error: 'This session has ended' });
     }
 
-    // Users joining are always participants (not hosts)
-    const role: 'host' | 'participant' = 'participant';
+    if (session.hostId !== userId) {
+      const existing = await db
+        .select()
+        .from(sessionParticipants)
+        .where(
+          and(
+            eq(sessionParticipants.sessionId, session.id),
+            eq(sessionParticipants.userId, userId),
+            eq(sessionParticipants.role, 'participant')
+          )
+        )
+        .limit(1);
 
-    // Check if session exists and is active
-    const session = await db.select().from(sessions).where(eq(sessions.id, id));
-    if (session.length === 0) {
-      return res.status(404).json({ success: false, error: 'Session not found' });
+      if (existing.length === 0) {
+        await db
+          .insert(sessionParticipants)
+          .values({ sessionId: session.id, userId, role: 'participant' });
+      } else if (existing[0].leftAt) {
+        await db
+          .update(sessionParticipants)
+          .set({ leftAt: null, joinedAt: new Date() })
+          .where(eq(sessionParticipants.id, existing[0].id));
+      }
     }
-    if (!session[0].isActive) {
-      return res.status(400).json({ success: false, error: 'Session is not active' });
-    }
 
-    // Check if user already in session
-    const existing = await db.select()
-      .from(sessionParticipants)
-      .where(and(
-        eq(sessionParticipants.sessionId, id),
-        eq(sessionParticipants.userId, userId)
-      ));
-
-    if (existing.length > 0 && !existing[0].leftAt) {
-      return res.status(400).json({ success: false, error: 'User already in session' });
-    }
-
-    const participant = await db.insert(sessionParticipants).values({
-      sessionId: id,
-      userId,
-      role,
-    }).returning();
-
-    res.status(201).json({ success: true, data: participant[0] });
+    res.json({ success: true, data: await roomView(session, userId) });
   } catch (error) {
-    console.error('Error joining session:', error);
-    res.status(500).json({ success: false, error: 'Failed to join session' });
+    fail(res, error, 'Failed to join room');
   }
 });
 
-// Leave session
-router.post('/:id/leave', async (req, res) => {
+// POST /api/sessions/:roomCode/leave
+router.post('/:roomCode/leave', async (req, res) => {
   try {
-    const { id } = req.params;
-    const { userId } = req.body;
-
-    if (!userId) {
-      return res.status(400).json({ success: false, error: 'userId is required' });
-    }
-
-    const updated = await db.update(sessionParticipants)
+    const session = await loadSession(req, res);
+    if (!session) return;
+    await db
+      .update(sessionParticipants)
       .set({ leftAt: new Date() })
-      .where(and(
-        eq(sessionParticipants.sessionId, id),
-        eq(sessionParticipants.userId, userId)
-      ))
-      .returning();
-
-    if (updated.length === 0) {
-      return res.status(404).json({ success: false, error: 'Participant not found' });
-    }
-
-    res.json({ success: true, data: updated[0] });
+      .where(
+        and(
+          eq(sessionParticipants.sessionId, session.id),
+          eq(sessionParticipants.userId, currentUser(req).userId),
+          eq(sessionParticipants.role, 'participant'),
+          isNull(sessionParticipants.leftAt)
+        )
+      );
+    res.json({ success: true });
   } catch (error) {
-    console.error('Error leaving session:', error);
-    res.status(500).json({ success: false, error: 'Failed to leave session' });
+    fail(res, error, 'Failed to leave room');
   }
 });
 
-// End session
-router.post('/:id/end', async (req, res) => {
+// Host-only routes below.
+function requireHost(session: Session, req: Request, res: Response): boolean {
+  if (session.hostId !== currentUser(req).userId) {
+    res.status(403).json({ success: false, error: 'Only the host can do that' });
+    return false;
+  }
+  return true;
+}
+
+// PUT /api/sessions/:roomCode - update title, code or language (host only)
+router.put('/:roomCode', async (req, res) => {
   try {
-    const { id } = req.params;
+    const session = await loadSession(req, res);
+    if (!session || !requireHost(session, req, res)) return;
 
-    const updatedSession = await db.update(sessions)
-      .set({
-        isActive: false,
-        endedAt: new Date(),
-        updatedAt: new Date(),
-      })
-      .where(eq(sessions.id, id))
+    const { title, code, language } = req.body ?? {};
+    const updateData: Partial<typeof sessions.$inferInsert> = { updatedAt: new Date() };
+    if (typeof title === 'string' && title.trim()) updateData.title = title.trim().slice(0, 100);
+    if (typeof code === 'string') updateData.code = code;
+    if (typeof language === 'string') updateData.language = language;
+
+    const [updated] = await db
+      .update(sessions)
+      .set(updateData)
+      .where(eq(sessions.id, session.id))
       .returning();
-
-    if (updatedSession.length === 0) {
-      return res.status(404).json({ success: false, error: 'Session not found' });
-    }
-
-    res.json({ success: true, data: updatedSession[0] });
+    res.json({ success: true, data: await roomView(updated, currentUser(req).userId) });
   } catch (error) {
-    console.error('Error ending session:', error);
-    res.status(500).json({ success: false, error: 'Failed to end session' });
+    fail(res, error, 'Failed to update room');
   }
 });
 
-// Delete session
-router.delete('/:id', async (req, res) => {
+// POST /api/sessions/:roomCode/end - end the session for everyone (host only)
+router.post('/:roomCode/end', async (req, res) => {
   try {
-    const { id } = req.params;
+    const session = await loadSession(req, res);
+    if (!session || !requireHost(session, req, res)) return;
 
-    // Delete participants first
-    await db.delete(sessionParticipants).where(eq(sessionParticipants.sessionId, id));
-
-    const deletedSession = await db.delete(sessions)
-      .where(eq(sessions.id, id))
+    const now = new Date();
+    const [ended] = await db
+      .update(sessions)
+      .set({ isActive: false, endedAt: now, updatedAt: now })
+      .where(eq(sessions.id, session.id))
       .returning();
+    await db
+      .update(sessionParticipants)
+      .set({ leftAt: now })
+      .where(and(eq(sessionParticipants.sessionId, session.id), isNull(sessionParticipants.leftAt)));
 
-    if (deletedSession.length === 0) {
-      return res.status(404).json({ success: false, error: 'Session not found' });
-    }
-
-    res.json({ success: true, data: deletedSession[0] });
+    res.json({ success: true, data: await roomView(ended, currentUser(req).userId) });
   } catch (error) {
-    console.error('Error deleting session:', error);
-    res.status(500).json({ success: false, error: 'Failed to delete session' });
+    fail(res, error, 'Failed to end room');
+  }
+});
+
+// DELETE /api/sessions/:roomCode - delete the room and everything in it (host only)
+router.delete('/:roomCode', async (req, res) => {
+  try {
+    const session = await loadSession(req, res);
+    if (!session || !requireHost(session, req, res)) return;
+
+    // One batch, so it either all goes or none of it does.
+    await db.batch([
+      db.delete(codeExecutions).where(eq(codeExecutions.sessionId, session.id)),
+      db.delete(sessionNotes).where(eq(sessionNotes.sessionId, session.id)),
+      db.delete(questions).where(eq(questions.sessionId, session.id)),
+      db.delete(sessionParticipants).where(eq(sessionParticipants.sessionId, session.id)),
+      db.delete(sessions).where(eq(sessions.id, session.id)),
+    ]);
+    res.json({ success: true });
+  } catch (error) {
+    fail(res, error, 'Failed to delete room');
   }
 });
 

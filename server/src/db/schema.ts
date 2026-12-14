@@ -16,6 +16,8 @@ export const users = pgTable('users', {
 // Sessions table (for interview/teaching sessions)
 export const sessions = pgTable('sessions', {
   id: uuid('id').primaryKey().defaultRandom(),
+  // Short, shareable code people type to join (e.g. "K7P2QX"). Always set on create.
+  roomCode: text('room_code').unique(),
   title: text('title').notNull(),
   mode: text('mode').notNull().$type<'interview' | 'teaching'>(),
   hostId: uuid('host_id').references(() => users.id).notNull(),

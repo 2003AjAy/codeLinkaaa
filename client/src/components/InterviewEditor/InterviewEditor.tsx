@@ -1,5 +1,19 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { Clock, Lock, FileText, ChevronDown, RotateCcw, Play, BookOpen, Briefcase } from 'lucide-react';
+import {
+  Clock,
+  Lock,
+  FileText,
+  ChevronDown,
+  RotateCcw,
+  Play,
+  BookOpen,
+  Briefcase,
+  Copy,
+  Check,
+  Users,
+  LogOut,
+  Square,
+} from 'lucide-react';
 import { CodeEditor } from '../Editor';
 import { SupportedLanguage, EditorTheme, ConsoleOutput } from '../../types/editor';
 import { LANGUAGE_LIST } from '../../config/languages';
@@ -30,7 +44,23 @@ interface InterviewEditorProps {
   onClearCode: () => void;
   onClearOutput: () => void;
   mode?: 'teaching' | 'interview';
+  /** Set when the editor is inside a real room. */
+  room?: RoomInfo;
+  onEndSession?: () => void;
+  onLeaveSession?: () => void;
 }
+
+export interface RoomInfo {
+  roomCode: string;
+  title: string;
+  isHost: boolean;
+  startedAt: string;
+  hostName: string;
+  participantNames: string[];
+}
+
+const secondsSince = (iso?: string): number =>
+  iso ? Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000)) : 0;
 
 const defaultQuestion: Question = {
   title: 'Two Sum',
@@ -60,13 +90,17 @@ export const InterviewEditor: React.FC<InterviewEditorProps> = ({
   onClearCode,
   onClearOutput,
   mode = 'interview',
+  room,
+  onEndSession,
+  onLeaveSession,
 }) => {
   const [question, setQuestion] = useState<Question>(defaultQuestion);
   const [isEditingQuestion, setIsEditingQuestion] = useState(false);
   const [questionText, setQuestionText] = useState('');
   const [notes, setNotes] = useState('');
   const [showNotes, setShowNotes] = useState(false);
-  const [elapsedTime, setElapsedTime] = useState(0);
+  const [elapsedTime, setElapsedTime] = useState(() => secondsSince(room?.startedAt));
+  const [linkCopied, setLinkCopied] = useState(false);
   const [consoleDividerPosition, setConsoleDividerPosition] = useState(60);
   const [isDraggingConsole, setIsDraggingConsole] = useState(false);
   const [rightPanelWidth, setRightPanelWidth] = useState(280);
@@ -81,13 +115,30 @@ export const InterviewEditor: React.FC<InterviewEditorProps> = ({
   const modeLabel = isTeachingMode ? 'TEACHING MODE' : 'INTERVIEW MODE';
   const ModeIcon = isTeachingMode ? BookOpen : Briefcase;
 
-  // Timer
+  // Timer: counts from when the room started, or from page load outside a room
+  const startedAt = room?.startedAt;
   useEffect(() => {
     const timer = setInterval(() => {
-      setElapsedTime((prev) => prev + 1);
+      setElapsedTime((prev) => (startedAt ? secondsSince(startedAt) : prev + 1));
     }, 1000);
     return () => clearInterval(timer);
-  }, []);
+  }, [startedAt]);
+
+  const handleCopyLink = async () => {
+    if (!room) return;
+    const link = `${window.location.origin}/room/${room.roomCode}`;
+    try {
+      await navigator.clipboard.writeText(link);
+      setLinkCopied(true);
+      setTimeout(() => setLinkCopied(false), 2000);
+    } catch {
+      window.prompt('Copy this link:', link);
+    }
+  };
+
+  const hostLabel = isTeachingMode ? 'Teacher' : 'Interviewer';
+  const participantLabel = isTeachingMode ? 'Student' : 'Candidate';
+  const participantCount = room?.participantNames.length ?? 0;
 
   // Auto-scroll console
   useEffect(() => {
@@ -229,11 +280,46 @@ export const InterviewEditor: React.FC<InterviewEditorProps> = ({
           </div>
         </div>
         <div className="interview-header-right">
-          <div className={`interview-locked-badge ${isTeachingMode ? 'teaching' : ''}`}>
-            <Lock size={14} />
-            <Lock size={14} />
-            <span>{isTeachingMode ? 'Session Active' : 'Interview Locked'}</span>
-          </div>
+          {room ? (
+            <>
+              <span className="room-title" title={room.title}>
+                {room.title}
+              </span>
+              <span
+                className="room-people"
+                title={[`${hostLabel}: ${room.hostName}`, ...room.participantNames.map((n) => `${participantLabel}: ${n}`)].join('\n')}
+              >
+                <Users size={14} />
+                {participantCount + 1}
+              </span>
+              <button
+                className="room-code-chip"
+                onClick={handleCopyLink}
+                title="Copy invite link"
+              >
+                <span className="room-code-label">ROOM</span>
+                <span className="room-code-value">{room.roomCode}</span>
+                {linkCopied ? <Check size={14} /> : <Copy size={14} />}
+                <span className="room-code-action">{linkCopied ? 'Copied' : 'Copy link'}</span>
+              </button>
+              {room.isHost ? (
+                <button className="room-action-btn danger" onClick={onEndSession}>
+                  <Square size={14} />
+                  End session
+                </button>
+              ) : (
+                <button className="room-action-btn" onClick={onLeaveSession}>
+                  <LogOut size={14} />
+                  Leave
+                </button>
+              )}
+            </>
+          ) : (
+            <div className={`interview-locked-badge ${isTeachingMode ? 'teaching' : ''}`}>
+              <Lock size={14} />
+              <span>{isTeachingMode ? 'Session Active' : 'Interview Locked'}</span>
+            </div>
+          )}
         </div>
       </header>
 
@@ -404,13 +490,21 @@ export const InterviewEditor: React.FC<InterviewEditorProps> = ({
               <div className={`video-placeholder ${isTeachingMode ? 'teacher' : 'interviewer'}`}>
                 <div className="video-avatar"></div>
               </div>
-              <span className="video-label">{isTeachingMode ? 'Teacher' : 'Interviewer'}</span>
+              <span className="video-label">
+                {room ? `${hostLabel} · ${room.hostName}` : hostLabel}
+              </span>
             </div>
             <div className="video-card">
               <div className={`video-placeholder ${isTeachingMode ? 'student' : 'candidate'}`}>
                 <div className="video-avatar"></div>
               </div>
-              <span className="video-label">{isTeachingMode ? 'Student' : 'Candidate'}</span>
+              <span className="video-label">
+                {room
+                  ? participantCount > 0
+                    ? `${participantLabel} · ${room.participantNames.join(', ')}`
+                    : `Waiting for ${participantLabel.toLowerCase()}...`
+                  : participantLabel}
+              </span>
             </div>
           </div>
 
