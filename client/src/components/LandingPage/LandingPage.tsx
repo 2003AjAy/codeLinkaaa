@@ -16,10 +16,22 @@ import './LandingPage.css';
 
 type AuthMode = 'teaching' | 'interview';
 
+// Error codes the server adds as ?error=... when the Auth0 callback fails
+const AUTH_ERROR_MESSAGES: Record<string, string> = {
+  server_error: 'Login worked, but the server could not save your account. Check the server terminal for the error (often the database tables are missing: run "npm run db:push").',
+  auth_failed: 'Auth0 rejected the login. Check AUTH0_CLIENT_ID and AUTH0_CLIENT_SECRET in server/.env, then try again.',
+  no_email: 'Auth0 did not send an email address for your account. Try logging in with Google, or allow the email permission.',
+};
+
 export const LandingPage: React.FC = () => {
   const { login } = useAuth();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [authMode, setAuthMode] = useState<AuthMode>('interview');
+  const [authError] = useState<string | null>(() => {
+    const code = new URLSearchParams(window.location.search).get('error');
+    return code ? AUTH_ERROR_MESSAGES[code] ?? `Login failed (${code}).` : null;
+  });
+  const [showAuthError, setShowAuthError] = useState(true);
 
   const handleStartTeaching = () => {
     setAuthMode('teaching');
@@ -64,6 +76,22 @@ export const LandingPage: React.FC = () => {
           </div>
         </div>
       </nav>
+
+      {authError && showAuthError && (
+        <div className="auth-error-banner" role="alert">
+          <span>{authError}</span>
+          <button
+            className="auth-error-close"
+            onClick={() => {
+              setShowAuthError(false);
+              window.history.replaceState(null, '', window.location.pathname);
+            }}
+            aria-label="Dismiss"
+          >
+            ×
+          </button>
+        </div>
+      )}
 
       {/* Main Content */}
       <main className="landing-main">

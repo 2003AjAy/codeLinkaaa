@@ -674,3 +674,32 @@
     text-align: center;
   }
 }
+
+/* Login error banner (shown when the server redirects back with ?error=...) */
+.auth-error-banner {
+  position: relative;
+  z-index: 50;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  max-width: 960px;
+  margin: 5.5rem auto 0;
+  padding: 0.875rem 1.125rem;
+  border: 1px solid #f87171;
+  border-radius: 8px;
+  background: #fef2f2;
+  color: #991b1b;
+  font-size: 0.95rem;
+  line-height: 1.5;
+}
+
+.auth-error-close {
+  flex-shrink: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font-size: 1.25rem;
+  line-height: 1;
+  cursor: pointer;
+}
